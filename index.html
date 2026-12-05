@@ -344,37 +344,71 @@
     refreshStatsBar();
   }
 
+  var activeStop = null; // finishes the current listening session and scores it
+
   function startListening(entry, sIdx, btn){
     var sentence = entry.tokens;
     if (!speechSupported){ document.getElementById("micBanner").hidden = false; return; }
-    if (activeRecognition){ try { activeRecognition.stop(); } catch(e){} }
+    // Tapping the red (listening) mic again = "I'm done" -> stop and score now
+    if (activeRecognition && btn.classList.contains("listening") && activeStop){ activeStop(); return; }
+    if (activeRecognition){ try { activeRecognition.abort(); } catch(e){} }
+
     var recognition = new SpeechRecognitionCtor();
     activeRecognition = recognition;
     recognition.lang = "zh-CN";
-    recognition.continuous = false;
-    recognition.interimResults = false;
+    // iPad/iPhone (WebKit) never ends on its own and often sends only interim
+    // results, so listen continuously with interim results and decide ourselves
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
     btn.classList.add("listening");
     var box = document.getElementById("fb-" + sIdx);
-    if (box) box.hidden = true;
+    if (box){ box.innerHTML = '<div class="reading-summary">🎤 Listening… read the sentence, then tap 🎤 again (or just pause).</div>'; box.hidden = false; }
+
+    var transcript = "", finished = false, silenceTimer = null;
+    var maxTimer = setTimeout(function(){ finish(); }, 20000);
+
+    function showMsg(msg){
+      var b = document.getElementById("fb-" + sIdx);
+      if (!b) return;
+      b.innerHTML = '<div class="reading-summary">' + msg + '</div>';
+      b.hidden = false;
+    }
+    function finish(errMsg){
+      if (finished) return;
+      finished = true;
+      clearTimeout(silenceTimer); clearTimeout(maxTimer);
+      btn.classList.remove("listening");
+      if (activeRecognition === recognition){ activeRecognition = null; activeStop = null; }
+      try { recognition.stop(); } catch(e){}
+      if (transcript.replace(/\s/g, "")){
+        renderReadingFeedback(sIdx, alignReading(targetCharsFor(sentence), transcript), entry.id);
+      } else {
+        showMsg(errMsg || "Didn't hear anything — try again a bit louder.");
+      }
+    }
+    activeStop = function(){ finish(); };
 
     recognition.onresult = function(e){
-      var heard = e.results[0][0].transcript;
-      renderReadingFeedback(sIdx, alignReading(targetCharsFor(sentence), heard), entry.id);
+      var text = "";
+      for (var i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+      transcript = text;
+      if (transcript) showMsg("🎤 Hearing: " + transcript);
+      // Score after ~1.8s of silence
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(function(){ finish(); }, 1800);
     };
     recognition.onerror = function(e){
-      var box2 = document.getElementById("fb-" + sIdx);
-      if (!box2) return;
+      if (e.error === "aborted") return;
       var msg = "Couldn't check that (" + e.error + ") — try again.";
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") msg = "Microphone access is blocked — allow it for this page in Chrome's site settings.";
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") msg = "Microphone or speech recognition is blocked — allow the mic for this site, and on iPad turn on Settings → General → Keyboard → Enable Dictation.";
       else if (e.error === "no-speech") msg = "Didn't hear anything — try again a bit louder.";
-      else if (e.error === "network") msg = "Network error — speech recognition needs internet access to Google's servers.";
+      else if (e.error === "network") msg = "Network error — speech recognition needs internet access.";
       else if (e.error === "audio-capture") msg = "No microphone found — check one is connected.";
-      box2.innerHTML = '<div class="reading-summary">' + msg + '</div>';
-      box2.hidden = false;
+      finish(msg);
     };
-    recognition.onend = function(){ btn.classList.remove("listening"); activeRecognition = null; };
-    try { recognition.start(); } catch(e){ btn.classList.remove("listening"); }
+    recognition.onend = function(){ finish(); };
+    try { recognition.start(); } catch(e){ finish("Couldn't start the microphone — try again."); }
   }
 
   // ---- Rendering --------------------------------------------------------
